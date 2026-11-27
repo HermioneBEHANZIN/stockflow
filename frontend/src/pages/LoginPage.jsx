@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import StockFlowLogo from '../assets/logo-stockflow.svg';
 
-export const LoginPage = () => {
+export const LoginPage = ({ onLogin }) => {
     const [formData, setFormData] = useState({
         nom: '',
         email: '',
@@ -19,6 +19,9 @@ export const LoginPage = () => {
     const handleSubmit = (e) => {
         e.preventDefault();
         console.log('Données saisies: ', formData);
+        if (onLogin) {
+            onLogin(formData);
+        }
         setFormData({ nom: '', email: '', password: '' });
     };
 
