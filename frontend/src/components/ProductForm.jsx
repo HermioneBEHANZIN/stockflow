@@ -1,5 +1,21 @@
 import React, { useState, useEffect } from 'react';
 
+function extractErrorMessage(err) {
+  const data = err?.data;
+  if (!data) return err?.message || "Impossible d'ajouter l'article sur le serveur.";
+  if (typeof data === 'string') return data;
+  if (data.detail) return data.detail;
+  if (typeof data === 'object') {
+    const firstKey = Object.keys(data)[0];
+    if (firstKey) {
+      const val = data[firstKey];
+      const text = Array.isArray(val) ? val[0] : String(val);
+      return `${firstKey} : ${text}`;
+    }
+  }
+  return "Impossible d'ajouter l'article sur le serveur.";
+}
+
 export function ProductForm({
   categoryName,
   currencySymbol = 'FCFA',
@@ -12,6 +28,8 @@ export function ProductForm({
   const [sku, setSku] = useState('');
   const [imageFile, setImageFile] = useState(null);
   const [imagePreview, setImagePreview] = useState('');
+  const [erreur, setErreur] = useState('');
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
   useEffect(() => {
     return () => {
@@ -31,28 +49,54 @@ export function ProductForm({
 
     setImageFile(file);
     setImagePreview(URL.createObjectURL(file));
+    setErreur('');
   };
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
-    if (!name.trim()) return;
+    setErreur('');
 
-    onAddProduct({
-      name,
-      price,
-      stock,
-      sku,
-      imageFile,
-      imagePreview,
-    });
+    const trimmedName = name.trim();
+    if (!trimmedName) {
+      setErreur('Veuillez saisir le nom de l’article.');
+      return;
+    }
 
-    setName('');
-    setPrice('');
-    setStock('0');
-    setSku('');
-    setImageFile(null);
-    setImagePreview('');
-    onClose();
+    const prixNum = Number(price);
+    if (!Number.isFinite(prixNum) || prixNum <= 0) {
+      setErreur('Veuillez saisir un prix supérieur à 0.');
+      return;
+    }
+
+    const stockNum = Number(stock);
+    if (!Number.isInteger(stockNum) || stockNum < 0) {
+      setErreur('Le stock initial doit être un entier supérieur ou égal à 0.');
+      return;
+    }
+
+    setIsSubmitting(true);
+    try {
+      await onAddProduct({
+        name: trimmedName,
+        price: prixNum,
+        stock: stockNum,
+        sku: sku.trim().toUpperCase(),
+        imageFile,
+        imagePreview,
+      });
+
+      setName('');
+      setPrice('');
+      setStock('0');
+      setSku('');
+      setImageFile(null);
+      setImagePreview('');
+      onClose();
+    } catch (err) {
+      setErreur(extractErrorMessage(err));
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   return (
@@ -72,8 +116,12 @@ export function ProductForm({
           <input
             type="text"
             required
+            disabled={isSubmitting}
             value={name}
-            onChange={(e) => setName(e.target.value)}
+            onChange={(e) => {
+              setName(e.target.value);
+              setErreur('');
+            }}
             placeholder="Ex: Lampe Studio LED Pro"
             className="w-full border border-[#1B1116]/20 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-[#C84B31]"
           />
@@ -86,10 +134,14 @@ export function ProductForm({
           <input
             type="number"
             step="1"
-            min="0"
+            min="1"
             required
+            disabled={isSubmitting}
             value={price}
-            onChange={(e) => setPrice(e.target.value)}
+            onChange={(e) => {
+              setPrice(e.target.value);
+              setErreur('');
+            }}
             placeholder="Ex: 25000"
             className="w-full border border-[#1B1116]/20 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-[#C84B31]"
           />
@@ -104,8 +156,12 @@ export function ProductForm({
             min="0"
             step="1"
             required
+            disabled={isSubmitting}
             value={stock}
-            onChange={(e) => setStock(e.target.value)}
+            onChange={(e) => {
+              setStock(e.target.value);
+              setErreur('');
+            }}
             className="w-full border border-[#1B1116]/20 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-[#C84B31]"
           />
         </div>
@@ -116,10 +172,14 @@ export function ProductForm({
           </label>
           <input
             type="text"
+            disabled={isSubmitting}
             value={sku}
-            onChange={(e) => setSku(e.target.value)}
+            onChange={(e) => {
+              setSku(e.target.value);
+              setErreur('');
+            }}
             placeholder="Ex: SF-ECL-501"
-            className="w-full border border-[#1B1116]/20 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-[#C84B31]"
+            className="w-full border border-[#1B1116]/20 rounded-lg px-3 py-2 text-sm uppercase focus:outline-none focus:border-[#C84B31]"
           />
         </div>
       </div>
@@ -131,6 +191,7 @@ export function ProductForm({
         <input
           type="file"
           accept="image/*"
+          disabled={isSubmitting}
           onChange={handleImageChange}
           className="w-full sm:w-96 text-xs text-[#1B1116]/80 file:mr-3 file:py-2 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-[#1B1116] file:text-[#FBF8F4] hover:file:bg-[#322129] file:cursor-pointer border border-[#1B1116]/20 rounded-lg p-1"
         />
@@ -155,19 +216,27 @@ export function ProductForm({
         </div>
       )}
 
+      {erreur && (
+        <p className="text-xs font-semibold text-[#C84B31] bg-[#C84B31]/10 px-3 py-2 rounded-lg">
+          {erreur}
+        </p>
+      )}
+
       <div className="flex justify-end gap-2 pt-1">
         <button
           type="button"
           onClick={onClose}
-          className="px-4 py-2 text-sm rounded-lg border border-[#1B1116]/20 hover:bg-[#1B1116]/5 transition cursor-pointer"
+          disabled={isSubmitting}
+          className="px-4 py-2 text-sm rounded-lg border border-[#1B1116]/20 hover:bg-[#1B1116]/5 transition cursor-pointer disabled:opacity-50"
         >
           Annuler
         </button>
         <button
           type="submit"
-          className="px-4 py-2 text-sm font-semibold rounded-lg bg-[#1B1116] text-[#FBF8F4] hover:bg-[#322129] transition cursor-pointer"
+          disabled={isSubmitting}
+          className="px-4 py-2 text-sm font-semibold rounded-lg bg-[#1B1116] text-[#FBF8F4] hover:bg-[#322129] transition cursor-pointer disabled:opacity-50"
         >
-          Ajouter l’article
+          {isSubmitting ? 'Ajout...' : 'Ajouter l’article'}
         </button>
       </div>
     </form>

@@ -18,9 +18,15 @@ export const LoginPage = ({ onLogin }) => {
 
     const handleSubmit = (e) => {
         e.preventDefault();
-        console.log('Données saisies: ', formData);
+        const cleanedData = {
+            nom: formData.nom.trim(),
+            email: formData.email.trim(),
+            password: formData.password,
+        };
+        if (!cleanedData.nom) return;
+
         if (onLogin) {
-            onLogin(formData);
+            onLogin(cleanedData);
         }
         setFormData({ nom: '', email: '', password: '' });
     };

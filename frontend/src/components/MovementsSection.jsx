@@ -12,17 +12,19 @@ export const MovementsSection = ({
         const matchType = typeFiltre === 'all' || mvt.type === typeFiltre;
         const terme = recherche.trim().toLowerCase();
         const matchRecherche =
-            !terme || mvt.produit.toLowerCase().includes(terme);
+            !terme ||
+            String(mvt.produit || '').toLowerCase().includes(terme) ||
+            String(mvt.note || '').toLowerCase().includes(terme);
         return matchType && matchRecherche;
     });
 
     const totalMontantEntrees = mouvements
         .filter((m) => m.type === 'Entrée')
-        .reduce((acc, m) => acc + m.montant, 0);
+        .reduce((acc, m) => acc + (Number(m.montant) || 0), 0);
 
     const totalMontantSorties = mouvements
         .filter((m) => m.type === 'Sortie')
-        .reduce((acc, m) => acc + m.montant, 0);
+        .reduce((acc, m) => acc + (Number(m.montant) || 0), 0);
 
     return (
         <section className="mt-6 flex flex-col gap-6">

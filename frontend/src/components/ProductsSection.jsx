@@ -1,16 +1,9 @@
 import React, { useState } from 'react';
 
-const CATEGORY_OPTIONS = [
-    { id: 'all', label: 'Toutes catégories' },
-    { id: 'cat-audio', label: 'Audio' },
-    { id: 'cat-furniture', label: 'Mobilier' },
-    { id: 'cat-stationery', label: 'Papeterie' },
-    { id: 'cat-gourmet', label: 'Épicerie fine' },
-];
-
 export const ProductsSection = ({
     produits,
-    categoryLabels,
+    categories = [],
+    categoryLabels = {},
     formatMontant,
     getStatutProduit,
     onOpenNewProduct,
@@ -20,16 +13,25 @@ export const ProductsSection = ({
     const [recherche, setRecherche] = useState('');
     const [categorieFiltre, setCategorieFiltre] = useState('all');
     const [statutFiltre, setStatutFiltre] = useState('all');
+    const [deletingId, setDeletingId] = useState(null);
+
+    const categoryOptions = [
+        { id: 'all', label: 'Toutes catégories' },
+        ...categories.map((cat) => ({
+            id: String(cat.id),
+            label: cat.name,
+        })),
+    ];
 
     const produitsFiltres = produits.filter((p) => {
         const terme = recherche.trim().toLowerCase();
         const matchRecherche =
             !terme ||
-            p.name.toLowerCase().includes(terme) ||
-            p.sku.toLowerCase().includes(terme);
+            String(p.name || '').toLowerCase().includes(terme) ||
+            String(p.sku || '').toLowerCase().includes(terme);
 
         const matchCategorie =
-            categorieFiltre === 'all' || p.categoryId === categorieFiltre;
+            categorieFiltre === 'all' || String(p.categoryId) === categorieFiltre;
 
         const statutLabel = getStatutProduit(p).label;
         const matchStatut =
@@ -39,14 +41,26 @@ export const ProductsSection = ({
     });
 
     const montantFiltreTotal = produitsFiltres.reduce(
-        (acc, p) => acc + p.stock * p.price,
+        (acc, p) => acc + (Number(p.stock) || 0) * (Number(p.price) || 0),
         0
     );
 
     const unitesFiltreesTotal = produitsFiltres.reduce(
-        (acc, p) => acc + p.stock,
+        (acc, p) => acc + (Number(p.stock) || 0),
         0
     );
+
+    const handleDeleteClick = async (produit) => {
+        if (!window.confirm(`Supprimer définitivement « ${produit.name} » ?`)) {
+            return;
+        }
+        setDeletingId(produit.id);
+        try {
+            await onDeleteProduct(produit.id);
+        } finally {
+            setDeletingId(null);
+        }
+    };
 
     return (
         <section className="mt-6 flex flex-col gap-6">
@@ -66,7 +80,7 @@ export const ProductsSection = ({
                         onChange={(e) => setCategorieFiltre(e.target.value)}
                         className="bg-white border border-[#1B1116]/20 rounded-lg px-3.5 py-2 text-sm focus:outline-none focus:border-[#C84B31]"
                     >
-                        {CATEGORY_OPTIONS.map((cat) => (
+                        {categoryOptions.map((cat) => (
                             <option key={cat.id} value={cat.id}>
                                 {cat.label}
                             </option>
@@ -133,7 +147,9 @@ export const ProductsSection = ({
                             {produitsFiltres.length > 0 ? (
                                 produitsFiltres.map((p) => {
                                     const statut = getStatutProduit(p);
-                                    const montantTotal = p.stock * p.price;
+                                    const montantTotal =
+                                        (Number(p.stock) || 0) * (Number(p.price) || 0);
+                                    const isDeleting = deletingId === p.id;
                                     return (
                                         <tr key={p.id} className="hover:bg-[#FBF8F4]/70 transition">
                                             <td className="py-3.5 px-5 font-mono text-xs text-[#1B1116]/75">
@@ -141,7 +157,7 @@ export const ProductsSection = ({
                                             </td>
                                             <td className="py-3.5 px-5 font-semibold">{p.name}</td>
                                             <td className="py-3.5 px-5 text-[#1B1116]/80">
-                                                {categoryLabels[p.categoryId] || p.categoryId}
+                                                {categoryLabels[p.categoryId] || p.categoryName || p.categoryId}
                                             </td>
                                             <td className="py-3.5 px-5 font-semibold">
                                                 {p.stock}{' '}
@@ -173,18 +189,11 @@ export const ProductsSection = ({
                                                     </button>
                                                     <button
                                                         type="button"
-                                                        onClick={() => {
-                                                            if (
-                                                                window.confirm(
-                                                                    `Supprimer définitivement « ${p.name} » ?`
-                                                                )
-                                                            ) {
-                                                                onDeleteProduct(p.id);
-                                                            }
-                                                        }}
-                                                        className="px-3 py-1 rounded-lg bg-[#C84B31]/10 text-[#C84B31] text-xs font-semibold hover:bg-[#C84B31] hover:text-[#FBF8F4] transition cursor-pointer"
+                                                        disabled={isDeleting}
+                                                        onClick={() => handleDeleteClick(p)}
+                                                        className="px-3 py-1 rounded-lg bg-[#C84B31]/10 text-[#C84B31] text-xs font-semibold hover:bg-[#C84B31] hover:text-[#FBF8F4] transition cursor-pointer disabled:opacity-50"
                                                     >
-                                                        Supprimer
+                                                        {isDeleting ? 'Suppression...' : 'Supprimer'}
                                                     </button>
                                                 </div>
                                             </td>

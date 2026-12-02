@@ -1,86 +1,11 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import StockFlowLogo from '../assets/logo-stockflow.svg';
 import { MovementModal } from '../components/MovementModal';
 import { NewProductModal } from '../components/NewProductModal';
 import { ProductsSection } from '../components/ProductsSection';
 import { MovementsSection } from '../components/MovementsSection';
 
-const INITIAL_PRODUCTS = [
-    {
-        id: 'prd-1',
-        categoryId: 'cat-audio',
-        sku: 'SF-AUD-101',
-        name: 'Casque Studio Référence',
-        price: 95000,
-        stock: 14,
-        minStock: 5,
-        supplierId: 'sup-1',
-    },
-    {
-        id: 'prd-2',
-        categoryId: 'cat-audio',
-        sku: 'SF-AUD-102',
-        name: 'Enceinte Sans Fil Compacte',
-        price: 58000,
-        stock: 4,
-        minStock: 5,
-        supplierId: 'sup-1',
-    },
-    {
-        id: 'prd-3',
-        categoryId: 'cat-furniture',
-        sku: 'SF-MOB-201',
-        name: 'Fauteuil Ergonomique Tissu',
-        price: 165000,
-        stock: 7,
-        minStock: 3,
-        supplierId: 'sup-1',
-    },
-    {
-        id: 'prd-4',
-        categoryId: 'cat-furniture',
-        sku: 'SF-MOB-202',
-        name: 'Table d’Appoint Bois Clair',
-        price: 45000,
-        stock: 0,
-        minStock: 4,
-        supplierId: 'sup-1',
-    },
-    {
-        id: 'prd-5',
-        categoryId: 'cat-stationery',
-        sku: 'SF-PAP-301',
-        name: 'Carnet Relié A5',
-        price: 6500,
-        stock: 32,
-        minStock: 10,
-        supplierId: 'sup-1',
-    },
-    {
-        id: 'prd-6',
-        categoryId: 'cat-gourmet',
-        sku: 'SF-CAF-401',
-        name: 'Café en Grain Torréfaction Douce',
-        price: 12500,
-        stock: 19,
-        minStock: 6,
-        supplierId: 'sup-1',
-    },
-];
-
-const INITIAL_MOVEMENTS = [
-    { id: 1, type: 'Entrée', produit: 'Carnet Relié A5', quantite: '+32', montant: 208000, date: 'Aujourd’hui, 08:20' },
-    { id: 2, type: 'Sortie', produit: 'Table d’Appoint Bois Clair', quantite: '-4', montant: 180000, date: 'Hier, 16:45' },
-    { id: 3, type: 'Entrée', produit: 'Casque Studio Référence', quantite: '+14', montant: 1330000, date: '25 nov., 11:10' },
-    { id: 4, type: 'Sortie', produit: 'Enceinte Sans Fil Compacte', quantite: '-3', montant: 174000, date: '24 nov., 14:30' },
-];
-
-const CATEGORY_LABELS = {
-    'cat-audio': 'Audio',
-    'cat-furniture': 'Mobilier',
-    'cat-stationery': 'Papeterie',
-    'cat-gourmet': 'Épicerie fine',
-};
+const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000/api';
 
 const HEADER_CONTENT = {
     dashboard: {
@@ -97,72 +22,244 @@ const HEADER_CONTENT = {
     },
 };
 
+async function apiRequest(path, options = {}) {
+    const response = await fetch(`${API_BASE_URL}${path}`, {
+        headers: {
+            'Content-Type': 'application/json',
+            ...(options.headers || {}),
+        },
+        ...options,
+    });
+
+    if (!response.ok) {
+        let errorPayload;
+        try {
+            errorPayload = await response.json();
+        } catch {
+            errorPayload = { detail: `Erreur HTTP ${response.status}` };
+        }
+        const err = new Error('Erreur API StockFlow');
+        err.status = response.status;
+        err.data = errorPayload;
+        throw err;
+    }
+
+    if (response.status === 204) return null;
+    return response.json();
+}
+
+function formatDateCourte(isoString) {
+    if (!isoString) return 'À l’instant';
+    const d = new Date(isoString);
+    if (Number.isNaN(d.getTime())) return 'À l’instant';
+    return d.toLocaleDateString('fr-FR', {
+        day: '2-digit',
+        month: 'short',
+        hour: '2-digit',
+        minute: '2-digit',
+    });
+}
+
+function extractApiErrorMessage(err, fallback) {
+    const data = err?.data;
+    if (!data) return fallback;
+    if (typeof data === 'string') return data;
+    if (data.detail) return data.detail;
+    if (typeof data === 'object') {
+        const firstKey = Object.keys(data)[0];
+        if (firstKey) {
+            const val = data[firstKey];
+            if (Array.isArray(val)) return `${firstKey} : ${val[0]}`;
+            if (typeof val === 'string') return `${firstKey} : ${val}`;
+        }
+    }
+    return fallback;
+}
+
+function mapProductFromApi(raw) {
+    return {
+        id: raw.id,
+        categoryId: raw.category,
+        categoryName: raw.category_name || 'Non catégorisé',
+        sku: raw.sku,
+        name: raw.name,
+        price: Number(raw.unit_price) || 0,
+        stock: Number(raw.stock_quantity) || 0,
+        minStock: Number(raw.min_stock_threshold) ?? 5,
+        isLowStock: Boolean(raw.is_low_stock),
+    };
+}
+
+function mapMovementFromApi(raw) {
+    const isEntree = raw.movement_type === 'IN';
+    const qty = Number(raw.quantity) || 0;
+    return {
+        id: raw.id,
+        type: isEntree ? 'Entrée' : 'Sortie',
+        movementType: raw.movement_type,
+        produit: raw.product_name || `Produit #${raw.product}`,
+        productId: raw.product,
+        quantite: isEntree ? `+${qty}` : `-${qty}`,
+        montant: Number(raw.amount) || 0,
+        note: raw.note || '',
+        date: formatDateCourte(raw.created_at),
+    };
+}
+
 export const DashboardPage = ({ userName = 'Admin', onLogout }) => {
     const [activeSection, setActiveSection] = useState('dashboard');
-    const [produits, setProduits] = useState(INITIAL_PRODUCTS);
-    const [mouvements, setMouvements] = useState(INITIAL_MOVEMENTS);
+    const [categories, setCategories] = useState([]);
+    const [produits, setProduits] = useState([]);
+    const [mouvements, setMouvements] = useState([]);
+    const [summary, setSummary] = useState(null);
+    const [loading, setLoading] = useState(true);
+    const [errorMessage, setErrorMessage] = useState(null);
+
     const [isMovementModalOpen, setIsMovementModalOpen] = useState(false);
     const [isNewProductModalOpen, setIsNewProductModalOpen] = useState(false);
 
-    const handleSaveMovement = ({ type, productId, quantite }) => {
-        const produitCible = produits.find((p) => p.id === productId);
-        if (!produitCible) return;
+    const loadAllData = useCallback(async ({ showLoader = false } = {}) => {
+        if (showLoader) setLoading(true);
+        setErrorMessage(null);
 
-        const delta = type === 'Entrée' ? quantite : -quantite;
-
-        setProduits((prev) =>
-            prev.map((p) =>
-                p.id === productId ? { ...p, stock: p.stock + delta } : p
-            )
-        );
-
-        const nouveauMouvement = {
-            id: Date.now(),
-            type,
-            produit: produitCible.name,
-            quantite: type === 'Entrée' ? `+${quantite}` : `-${quantite}`,
-            montant: quantite * produitCible.price,
-            date: 'À l’instant',
-        };
-
-        setMouvements((prev) => [nouveauMouvement, ...prev]);
-    };
-
-    const handleSaveProduct = (nouveauProduit) => {
-        setProduits((prev) => [nouveauProduit, ...prev]);
-
-        if (nouveauProduit.stock > 0) {
-            setMouvements((prev) => [
-                {
-                    id: Date.now() + 1,
-                    type: 'Entrée',
-                    produit: nouveauProduit.name,
-                    quantite: `+${nouveauProduit.stock}`,
-                    montant: nouveauProduit.stock * nouveauProduit.price,
-                    date: 'À l’instant',
-                },
-                ...prev,
+        try {
+            const [rawCats, rawProds, rawMovs, rawSummary] = await Promise.all([
+                apiRequest('/categories/'),
+                apiRequest('/products/'),
+                apiRequest('/movements/'),
+                apiRequest('/products/summary/'),
             ]);
+
+            const catList = Array.isArray(rawCats) ? rawCats : rawCats.results || [];
+            const prdList = Array.isArray(rawProds) ? rawProds : rawProds.results || [];
+            const movList = Array.isArray(rawMovs) ? rawMovs : rawMovs.results || [];
+
+            setCategories(catList);
+            setProduits(prdList.map(mapProductFromApi));
+            setMouvements(movList.map(mapMovementFromApi));
+            setSummary(rawSummary);
+        } catch (err) {
+            setErrorMessage(
+                extractApiErrorMessage(
+                    err,
+                    'Impossible de charger les données depuis Django (vérifiez que le serveur tourne sur http://127.0.0.1:8000).'
+                )
+            );
+        } finally {
+            if (showLoader) setLoading(false);
+        }
+    }, []);
+
+    useEffect(() => {
+        loadAllData({ showLoader: true });
+    }, [loadAllData]);
+
+    const categoryLabels = categories.reduce((acc, cat) => {
+        acc[cat.id] = cat.name;
+        return acc;
+    }, {});
+
+    const handleSaveMovement = async ({ type, productId, quantite, note }) => {
+        setErrorMessage(null);
+        const movementType = type === 'Entrée' || type === 'IN' ? 'IN' : 'OUT';
+        const parsedQty = Math.max(1, Math.floor(Number(quantite) || 0));
+
+        try {
+            await apiRequest('/movements/', {
+                method: 'POST',
+                body: JSON.stringify({
+                    product: Number(productId),
+                    movement_type: movementType,
+                    quantity: parsedQty,
+                    note: note || (movementType === 'IN' ? 'Entrée de stock' : 'Sortie de stock'),
+                }),
+            });
+            await loadAllData();
+            return true;
+        } catch (err) {
+            const msg = extractApiErrorMessage(err, 'Erreur lors de l’enregistrement du mouvement.');
+            setErrorMessage(msg);
+            throw err;
         }
     };
 
-    const handleDeleteProduct = (productId) => {
-        setProduits((prev) => prev.filter((p) => p.id !== productId));
+    const handleSaveProduct = async (nouveauProduit) => {
+        setErrorMessage(null);
+
+        // Résout la catégorie : ID numérique ou nom de catégorie selon ce que renvoie NewProductModal
+        let resolvedCategoryId = nouveauProduit.categoryId ?? nouveauProduit.category;
+        if (typeof resolvedCategoryId === 'string' && !/^\d+$/.test(resolvedCategoryId)) {
+            const matchByName = categories.find(
+                (c) => c.name.toLowerCase() === resolvedCategoryId.toLowerCase()
+            );
+            resolvedCategoryId = matchByName ? matchByName.id : categories[0]?.id;
+        } else if (resolvedCategoryId !== undefined && resolvedCategoryId !== null) {
+            resolvedCategoryId = Number(resolvedCategoryId);
+        } else {
+            resolvedCategoryId = categories[0]?.id;
+        }
+
+        if (!resolvedCategoryId) {
+            const msg = 'Aucune catégorie disponible dans la base. Exécutez seed_stockflow ou créez une catégorie.';
+            setErrorMessage(msg);
+            throw new Error(msg);
+        }
+
+        const payload = {
+            name: (nouveauProduit.name || '').trim(),
+            category: resolvedCategoryId,
+            unit_price: Number(nouveauProduit.price ?? nouveauProduit.unit_price ?? 0).toFixed(2),
+            stock_quantity: Math.max(0, Math.floor(Number(nouveauProduit.stock ?? nouveauProduit.stock_quantity ?? 0))),
+            min_stock_threshold: Math.max(0, Math.floor(Number(nouveauProduit.minStock ?? nouveauProduit.min_stock_threshold ?? 5))),
+        };
+
+        if (nouveauProduit.sku && String(nouveauProduit.sku).trim()) {
+            payload.sku = String(nouveauProduit.sku).trim().toUpperCase();
+        }
+
+        try {
+            await apiRequest('/products/', {
+                method: 'POST',
+                body: JSON.stringify(payload),
+            });
+            await loadAllData();
+            return true;
+        } catch (err) {
+            const msg = extractApiErrorMessage(err, 'Erreur lors de la création du produit.');
+            setErrorMessage(msg);
+            throw err;
+        }
     };
 
-    const valeurTotaleStock = produits.reduce(
-        (total, item) => total + item.stock * item.price,
-        0
-    );
+    const handleDeleteProduct = async (productId) => {
+        setErrorMessage(null);
+        try {
+            await apiRequest(`/products/${productId}/`, { method: 'DELETE' });
+            await loadAllData();
+        } catch (err) {
+            setErrorMessage(extractApiErrorMessage(err, 'Erreur lors de la suppression du produit.'));
+        }
+    };
+
+    const valeurTotaleStock =
+        summary?.total_stock_value !== undefined
+            ? Number(summary.total_stock_value)
+            : produits.reduce((total, item) => total + item.stock * item.price, 0);
+
     const totalEntreesUnites = mouvements
         .filter((m) => m.type === 'Entrée')
-        .reduce((acc, m) => acc + Number(m.quantite.replace('+', '')), 0);
+        .reduce((acc, m) => acc + Math.abs(Number(String(m.quantite).replace('+', '')) || 0), 0);
+
     const totalSortiesUnites = mouvements
         .filter((m) => m.type === 'Sortie')
-        .reduce((acc, m) => acc + Math.abs(Number(m.quantite)), 0);
-    const alertesStockFaible = produits.filter((p) => p.stock <= p.minStock).length;
+        .reduce((acc, m) => acc + Math.abs(Number(m.quantite) || 0), 0);
 
-    const formatMontant = (montant) => `${montant.toLocaleString('fr-FR')} FCFA`;
+    const alertesStockFaible =
+        summary?.low_stock_count !== undefined
+            ? Number(summary.low_stock_count)
+            : produits.filter((p) => p.stock <= p.minStock).length;
+
+    const formatMontant = (montant) => `${Number(montant || 0).toLocaleString('fr-FR')} FCFA`;
 
     const getStatutProduit = (produit) => {
         if (produit.stock === 0) {
@@ -282,159 +379,181 @@ export const DashboardPage = ({ userName = 'Admin', onLogout }) => {
                     </div>
                 </header>
 
-                {activeSection === 'produits' && (
-                    <ProductsSection
-                        produits={produits}
-                        categoryLabels={CATEGORY_LABELS}
-                        formatMontant={formatMontant}
-                        getStatutProduit={getStatutProduit}
-                        onOpenNewProduct={() => setIsNewProductModalOpen(true)}
-                        onOpenMovement={() => setIsMovementModalOpen(true)}
-                        onDeleteProduct={handleDeleteProduct}
-                    />
+                {errorMessage && (
+                    <div className="mt-4 p-4 rounded-xl bg-[#C84B31]/10 border border-[#C84B31]/30 text-sm text-[#1B1116] flex items-center justify-between gap-4">
+                        <span>{errorMessage}</span>
+                        <button
+                            type="button"
+                            onClick={() => setErrorMessage(null)}
+                            className="text-xs font-semibold text-[#C84B31] hover:underline cursor-pointer shrink-0"
+                        >
+                            Fermer
+                        </button>
+                    </div>
                 )}
 
-                {activeSection === 'mouvements' && (
-                    <MovementsSection
-                        mouvements={mouvements}
-                        formatMontant={formatMontant}
-                        onOpenMovement={() => setIsMovementModalOpen(true)}
-                    />
-                )}
-
-                {activeSection === 'dashboard' && (
+                {loading ? (
+                    <div className="mt-10 text-center text-sm text-[#1B1116]/70">
+                        Chargement des données depuis l’API Django...
+                    </div>
+                ) : (
                     <>
-                        {/* 1. Cartes statistiques & montants */}
-                        <section className="mt-6 grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-                            <div className="bg-white p-5 rounded-2xl border border-[#1B1116]/10 shadow-sm">
-                                <p className="text-xs uppercase tracking-wider text-[#1B1116]/60 font-semibold">Valeur totale du stock</p>
-                                <p className="text-2xl font-bold mt-2 text-[#1B1116]">{formatMontant(valeurTotaleStock)}</p>
-                                <p className="text-xs text-[#1B1116]/60 mt-1">{produits.length} références actives</p>
-                            </div>
+                        {activeSection === 'produits' && (
+                            <ProductsSection
+                                produits={produits}
+                                categories={categories}
+                                categoryLabels={categoryLabels}
+                                formatMontant={formatMontant}
+                                getStatutProduit={getStatutProduit}
+                                onOpenNewProduct={() => setIsNewProductModalOpen(true)}
+                                onOpenMovement={() => setIsMovementModalOpen(true)}
+                                onDeleteProduct={handleDeleteProduct}
+                            />
+                        )}
 
-                            <div className="bg-white p-5 rounded-2xl border border-[#1B1116]/10 shadow-sm">
-                                <p className="text-xs uppercase tracking-wider text-[#1B1116]/60 font-semibold">Entrées récentes</p>
-                                <p className="text-2xl font-bold mt-2 text-emerald-700">+{totalEntreesUnites} unités</p>
-                                <p className="text-xs text-[#1B1116]/60 mt-1">Réapprovisionnements enregistrés</p>
-                            </div>
+                        {activeSection === 'mouvements' && (
+                            <MovementsSection
+                                mouvements={mouvements}
+                                formatMontant={formatMontant}
+                                onOpenMovement={() => setIsMovementModalOpen(true)}
+                            />
+                        )}
 
-                            <div className="bg-white p-5 rounded-2xl border border-[#1B1116]/10 shadow-sm">
-                                <p className="text-xs uppercase tracking-wider text-[#1B1116]/60 font-semibold">Sorties récentes</p>
-                                <p className="text-2xl font-bold mt-2 text-[#C84B31]">-{totalSortiesUnites} unités</p>
-                                <p className="text-xs text-[#1B1116]/60 mt-1">Ventes & retraits de stock</p>
-                            </div>
+                        {activeSection === 'dashboard' && (
+                            <>
+                                {/* 1. Cartes statistiques & montants */}
+                                <section className="mt-6 grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+                                    <div className="bg-white p-5 rounded-2xl border border-[#1B1116]/10 shadow-sm">
+                                        <p className="text-xs uppercase tracking-wider text-[#1B1116]/60 font-semibold">Valeur totale du stock</p>
+                                        <p className="text-2xl font-bold mt-2 text-[#1B1116]">{formatMontant(valeurTotaleStock)}</p>
+                                        <p className="text-xs text-[#1B1116]/60 mt-1">{produits.length} références actives</p>
+                                    </div>
 
-                            <div className="bg-white p-5 rounded-2xl border border-[#C84B31]/30 shadow-sm">
-                                <p className="text-xs uppercase tracking-wider text-[#C84B31] font-semibold">Alertes stock faible</p>
-                                <p className="text-2xl font-bold mt-2 text-[#C84B31]">{alertesStockFaible}</p>
-                                <p className="text-xs text-[#1B1116]/60 mt-1">Produits sous le seuil minimal</p>
-                            </div>
-                        </section>
+                                    <div className="bg-white p-5 rounded-2xl border border-[#1B1116]/10 shadow-sm">
+                                        <p className="text-xs uppercase tracking-wider text-[#1B1116]/60 font-semibold">Entrées récentes</p>
+                                        <p className="text-2xl font-bold mt-2 text-emerald-700">+{totalEntreesUnites} unités</p>
+                                        <p className="text-xs text-[#1B1116]/60 mt-1">Réapprovisionnements enregistrés</p>
+                                    </div>
 
-                        {/* 2. Grille : Entrées & Sorties + État du stock & montants */}
-                        <section className="mt-6 grid grid-cols-1 xl:grid-cols-3 gap-6">
+                                    <div className="bg-white p-5 rounded-2xl border border-[#1B1116]/10 shadow-sm">
+                                        <p className="text-xs uppercase tracking-wider text-[#1B1116]/60 font-semibold">Sorties récentes</p>
+                                        <p className="text-2xl font-bold mt-2 text-[#C84B31]">-{totalSortiesUnites} unités</p>
+                                        <p className="text-xs text-[#1B1116]/60 mt-1">Ventes & retraits de stock</p>
+                                    </div>
 
-                            {/* Colonne gauche (1/3) : Entrées & Sorties */}
-                            <div className="bg-white rounded-2xl border border-[#1B1116]/10 shadow-sm overflow-hidden">
-                                <div className="p-5 border-b border-[#1B1116]/10 flex items-center justify-between">
-                                    <h2 className="font-bold text-base">Entrées & Sorties</h2>
-                                    <button
-                                        type="button"
-                                        onClick={() => setActiveSection('mouvements')}
-                                        className="text-xs font-semibold text-[#C84B31] hover:underline cursor-pointer"
-                                    >
-                                        Voir tout
-                                    </button>
-                                </div>
+                                    <div className="bg-white p-5 rounded-2xl border border-[#C84B31]/30 shadow-sm">
+                                        <p className="text-xs uppercase tracking-wider text-[#C84B31] font-semibold">Alertes stock faible</p>
+                                        <p className="text-2xl font-bold mt-2 text-[#C84B31]">{alertesStockFaible}</p>
+                                        <p className="text-xs text-[#1B1116]/60 mt-1">Produits sous le seuil minimal</p>
+                                    </div>
+                                </section>
 
-                                <ul className="divide-y divide-[#1B1116]/10">
-                                    {mouvements.slice(0, 5).map((mvt) => {
-                                        const estEntree = mvt.type === 'Entrée';
-                                        return (
-                                            <li key={mvt.id} className="p-4 flex items-center justify-between gap-3">
-                                                <div>
-                                                    <div className="flex items-center gap-2">
-                                                        <span
-                                                            className={`px-2 py-0.5 text-xs font-semibold rounded-full ${
-                                                                estEntree
-                                                                    ? 'bg-emerald-100 text-emerald-800'
-                                                                    : 'bg-[#C84B31]/15 text-[#C84B31]'
-                                                            }`}
-                                                        >
-                                                            {mvt.type}
-                                                        </span>
-                                                        <span className="text-sm font-semibold">{mvt.produit}</span>
-                                                    </div>
-                                                    <p className="text-xs text-[#1B1116]/60 mt-1">{mvt.date}</p>
-                                                </div>
+                                {/* 2. Grille : Entrées & Sorties + État du stock & montants */}
+                                <section className="mt-6 grid grid-cols-1 xl:grid-cols-3 gap-6">
 
-                                                <div className="text-right shrink-0">
-                                                    <p className={`text-sm font-bold ${estEntree ? 'text-emerald-700' : 'text-[#C84B31]'}`}>
-                                                        {mvt.quantite}
-                                                    </p>
-                                                    <p className="text-xs text-[#1B1116]/70 mt-0.5">{formatMontant(mvt.montant)}</p>
-                                                </div>
-                                            </li>
-                                        );
-                                    })}
-                                </ul>
-                            </div>
+                                    {/* Colonne gauche (1/3) : Entrées & Sorties */}
+                                    <div className="bg-white rounded-2xl border border-[#1B1116]/10 shadow-sm overflow-hidden">
+                                        <div className="p-5 border-b border-[#1B1116]/10 flex items-center justify-between">
+                                            <h2 className="font-bold text-base">Entrées & Sorties</h2>
+                                            <button
+                                                type="button"
+                                                onClick={() => setActiveSection('mouvements')}
+                                                className="text-xs font-semibold text-[#C84B31] hover:underline cursor-pointer"
+                                            >
+                                                Voir tout
+                                            </button>
+                                        </div>
 
-                            {/* Colonne droite (2/3) : État du stock & montants */}
-                            <div className="xl:col-span-2 bg-white rounded-2xl border border-[#1B1116]/10 shadow-sm overflow-hidden">
-                                <div className="p-5 border-b border-[#1B1116]/10 flex items-center justify-between">
-                                    <h2 className="font-bold text-base">État du stock & montants</h2>
-                                    <button
-                                        type="button"
-                                        onClick={() => setActiveSection('produits')}
-                                        className="text-xs font-semibold text-[#C84B31] hover:underline cursor-pointer"
-                                    >
-                                        Gérer le catalogue ({produits.length})
-                                    </button>
-                                </div>
-
-                                <div className="overflow-x-auto">
-                                    <table className="w-full text-left border-collapse">
-                                        <thead>
-                                            <tr className="bg-[#1B1116]/5 text-xs uppercase tracking-wider text-[#1B1116]/70">
-                                                <th className="py-3 px-5 font-semibold">Produit</th>
-                                                <th className="py-3 px-5 font-semibold">Stock</th>
-                                                <th className="py-3 px-5 font-semibold">Prix unit.</th>
-                                                <th className="py-3 px-5 font-semibold">Montant</th>
-                                                <th className="py-3 px-5 font-semibold">État</th>
-                                            </tr>
-                                        </thead>
-                                        <tbody className="divide-y divide-[#1B1116]/10 text-sm">
-                                            {produits.map((p) => {
-                                                const statut = getStatutProduit(p);
-                                                const montantProduit = p.stock * p.price;
+                                        <ul className="divide-y divide-[#1B1116]/10">
+                                            {mouvements.slice(0, 5).map((mvt) => {
+                                                const estEntree = mvt.type === 'Entrée';
                                                 return (
-                                                    <tr key={p.id} className="hover:bg-[#FBF8F4]/70 transition">
-                                                        <td className="py-3.5 px-5">
-                                                            <p className="font-semibold">{p.name}</p>
-                                                            <p className="text-xs text-[#1B1116]/60">
-                                                                {CATEGORY_LABELS[p.categoryId] || p.categoryId} · {p.sku}
+                                                    <li key={mvt.id} className="p-4 flex items-center justify-between gap-3">
+                                                        <div>
+                                                            <div className="flex items-center gap-2">
+                                                                <span
+                                                                    className={`px-2 py-0.5 text-xs font-semibold rounded-full ${
+                                                                        estEntree
+                                                                            ? 'bg-emerald-100 text-emerald-800'
+                                                                            : 'bg-[#C84B31]/15 text-[#C84B31]'
+                                                                    }`}
+                                                                >
+                                                                    {mvt.type}
+                                                                </span>
+                                                                <span className="text-sm font-semibold">{mvt.produit}</span>
+                                                            </div>
+                                                            <p className="text-xs text-[#1B1116]/60 mt-1">{mvt.date}</p>
+                                                        </div>
+
+                                                        <div className="text-right shrink-0">
+                                                            <p className={`text-sm font-bold ${estEntree ? 'text-emerald-700' : 'text-[#C84B31]'}`}>
+                                                                {mvt.quantite}
                                                             </p>
-                                                        </td>
-                                                        <td className="py-3.5 px-5 font-semibold">
-                                                            {p.stock} <span className="text-xs font-normal text-[#1B1116]/55">(min. {p.minStock})</span>
-                                                        </td>
-                                                        <td className="py-3.5 px-5 text-[#1B1116]/80">{formatMontant(p.price)}</td>
-                                                        <td className="py-3.5 px-5 font-bold">{formatMontant(montantProduit)}</td>
-                                                        <td className="py-3.5 px-5">
-                                                            <span className={`px-2.5 py-1 text-xs font-semibold rounded-full whitespace-nowrap ${statut.className}`}>
-                                                                {statut.label}
-                                                            </span>
-                                                        </td>
-                                                    </tr>
+                                                            <p className="text-xs text-[#1B1116]/70 mt-0.5">{formatMontant(mvt.montant)}</p>
+                                                        </div>
+                                                    </li>
                                                 );
                                             })}
-                                        </tbody>
-                                    </table>
-                                </div>
-                            </div>
+                                        </ul>
+                                    </div>
 
-                        </section>
+                                    {/* Colonne droite (2/3) : État du stock & montants */}
+                                    <div className="xl:col-span-2 bg-white rounded-2xl border border-[#1B1116]/10 shadow-sm overflow-hidden">
+                                        <div className="p-5 border-b border-[#1B1116]/10 flex items-center justify-between">
+                                            <h2 className="font-bold text-base">État du stock & montants</h2>
+                                            <button
+                                                type="button"
+                                                onClick={() => setActiveSection('produits')}
+                                                className="text-xs font-semibold text-[#C84B31] hover:underline cursor-pointer"
+                                            >
+                                                Gérer le catalogue ({produits.length})
+                                            </button>
+                                        </div>
+
+                                        <div className="overflow-x-auto">
+                                            <table className="w-full text-left border-collapse">
+                                                <thead>
+                                                    <tr className="bg-[#1B1116]/5 text-xs uppercase tracking-wider text-[#1B1116]/70">
+                                                        <th className="py-3 px-5 font-semibold">Produit</th>
+                                                        <th className="py-3 px-5 font-semibold">Stock</th>
+                                                        <th className="py-3 px-5 font-semibold">Prix unit.</th>
+                                                        <th className="py-3 px-5 font-semibold">Montant</th>
+                                                        <th className="py-3 px-5 font-semibold">État</th>
+                                                    </tr>
+                                                </thead>
+                                                <tbody className="divide-y divide-[#1B1116]/10 text-sm">
+                                                    {produits.map((p) => {
+                                                        const statut = getStatutProduit(p);
+                                                        const montantProduit = p.stock * p.price;
+                                                        return (
+                                                            <tr key={p.id} className="hover:bg-[#FBF8F4]/70 transition">
+                                                                <td className="py-3.5 px-5">
+                                                                    <p className="font-semibold">{p.name}</p>
+                                                                    <p className="text-xs text-[#1B1116]/60">
+                                                                        {categoryLabels[p.categoryId] || p.categoryName} · {p.sku}
+                                                                    </p>
+                                                                </td>
+                                                                <td className="py-3.5 px-5 font-semibold">
+                                                                    {p.stock} <span className="text-xs font-normal text-[#1B1116]/55">(min. {p.minStock})</span>
+                                                                </td>
+                                                                <td className="py-3.5 px-5 text-[#1B1116]/80">{formatMontant(p.price)}</td>
+                                                                <td className="py-3.5 px-5 font-bold">{formatMontant(montantProduit)}</td>
+                                                                <td className="py-3.5 px-5">
+                                                                    <span className={`px-2.5 py-1 text-xs font-semibold rounded-full whitespace-nowrap ${statut.className}`}>
+                                                                        {statut.label}
+                                                                    </span>
+                                                                </td>
+                                                            </tr>
+                                                        );
+                                                    })}
+                                                </tbody>
+                                            </table>
+                                        </div>
+                                    </div>
+
+                                </section>
+                            </>
+                        )}
                     </>
                 )}
             </main>
@@ -450,6 +569,7 @@ export const DashboardPage = ({ userName = 'Admin', onLogout }) => {
             <NewProductModal
                 isOpen={isNewProductModalOpen}
                 onClose={() => setIsNewProductModalOpen(false)}
+                categories={categories}
                 onSaveProduct={handleSaveProduct}
             />
         </div>
