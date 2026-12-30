@@ -1,86 +1,95 @@
-from django.db import transaction
-from django.db.models import Count, F, Sum
-from rest_framework import filters, status, viewsets
-from rest_framework.decorators import action
-from rest_framework.response import Response
+﻿from django.core.exceptions import ValidationError as DjangoValidationError
+from rest_framework import mixins, viewsets
+from rest_framework.exceptions import PermissionDenied
+from rest_framework.exceptions import ValidationError as DRFValidationError
+
+from organizations.permissions import get_active_membership_or_raise, resolve_company_id
+
 from .models import Category, Movement, Product
+from .permissions import (
+    CategoryPermission,
+    MovementPermission,
+    ProductPermission,
+)
 from .serializers import CategorySerializer, MovementSerializer, ProductSerializer
 
 
-class CategoryViewSet(viewsets.ModelViewSet):
-    queryset = Category.objects.annotate(products_count=Count('products')).order_by('name')
-    serializer_class = CategorySerializer
-    filter_backends = [filters.SearchFilter, filters.OrderingFilter]
-    search_fields = ['name', 'slug']
-    ordering_fields = ['name', 'products_count']
+class TenantScopedMixin:
+    def get_tenant_company_id(self):
+        return resolve_company_id(self.request, self)
 
+    def _scope_queryset(self, queryset):
+        user = self.request.user
+        company_id = self.get_tenant_company_id()
 
-class ProductViewSet(viewsets.ModelViewSet):
-    queryset = Product.objects.select_related('category').all()
-    serializer_class = ProductSerializer
-    filter_backends = [filters.SearchFilter, filters.OrderingFilter]
-    search_fields = ['name', 'sku', 'category__name']
-    ordering_fields = ['name', 'sku', 'unit_price', 'stock_quantity', 'created_at']
+        if getattr(user, "is_root", False):
+            if company_id is not None:
+                return queryset.filter(company_id=company_id)
+            return queryset
 
-    def get_queryset(self):
-        qs = super().get_queryset()
-        category_id = self.request.query_params.get('category')
-        low_stock = self.request.query_params.get('low_stock')
-
-        if category_id:
-            qs = qs.filter(category_id=category_id)
-        if low_stock in ('true', '1', 'True'):
-            qs = qs.filter(stock_quantity__lte=F('min_stock_threshold'))
-        return qs
+        # Non-root : exige une entreprise valide et une appartenance ACTIVE
+        if company_id is None:
+            raise PermissionDenied(
+                {"detail": "Précisez X-Company-Id pour accéder aux données.", "code": "NO_COMPANY"}
+            )
+        get_active_membership_or_raise(user, company_id)
+        return queryset.filter(company_id=company_id)
 
     def perform_create(self, serializer):
-        with transaction.atomic():
-            initial_stock = serializer.validated_data.get('stock_quantity', 0)
-            product = serializer.save(stock_quantity=0)
+        company_id = self.get_tenant_company_id()
+        if company_id is None:
+            raise DRFValidationError({"company": "Précisez X-Company-Id pour créer une ressource."})
+        if not getattr(self.request.user, "is_root", False):
+            get_active_membership_or_raise(self.request.user, company_id)
+        try:
+            serializer.save(company_id=company_id)
+        except DjangoValidationError as exc:
+            raise DRFValidationError(
+                exc.message_dict if hasattr(exc, "message_dict") else exc.messages
+            )
 
-            if initial_stock > 0:
-                Movement.objects.create(
-                    product=product,
-                    movement_type='IN',
-                    quantity=initial_stock,
-                    note='Stock initial à la création du produit',
-                )
-
-    @action(detail=False, methods=['get'])
-    def summary(self, request):
-        products = Product.objects.all()
-        total_products = products.count()
-        low_stock_count = products.filter(stock_quantity__lte=F('min_stock_threshold')).count()
-        total_units = products.aggregate(total=Sum('stock_quantity'))['total'] or 0
-        total_value = sum(
-            (p.unit_price * p.stock_quantity for p in products),
-            start=0,
-        )
-        return Response(
-            {
-                'total_products': total_products,
-                'low_stock_count': low_stock_count,
-                'total_units': total_units,
-                'total_stock_value': total_value,
-            },
-            status=status.HTTP_200_OK,
-        )
+    def perform_update(self, serializer):
+        company_id = self.get_tenant_company_id()
+        if not getattr(self.request.user, "is_root", False):
+            get_active_membership_or_raise(self.request.user, company_id)
+        try:
+            serializer.save()
+        except DjangoValidationError as exc:
+            raise DRFValidationError(
+                exc.message_dict if hasattr(exc, "message_dict") else exc.messages
+            )
 
 
-class MovementViewSet(viewsets.ModelViewSet):
-    queryset = Movement.objects.select_related('product', 'product__category').all()
-    serializer_class = MovementSerializer
-    filter_backends = [filters.SearchFilter, filters.OrderingFilter]
-    search_fields = ['product__name', 'product__sku', 'note']
-    ordering_fields = ['created_at', 'quantity', 'amount']
+class TenantScopedViewSet(TenantScopedMixin, viewsets.ModelViewSet):
+    pass
+
+
+class CategoryViewSet(TenantScopedViewSet):
+    serializer_class = CategorySerializer
+    permission_classes = [CategoryPermission]
 
     def get_queryset(self):
-        qs = super().get_queryset()
-        product_id = self.request.query_params.get('product')
-        movement_type = self.request.query_params.get('movement_type')
+        return self._scope_queryset(Category.objects.select_related("company"))
 
-        if product_id:
-            qs = qs.filter(product_id=product_id)
-        if movement_type in ('IN', 'OUT'):
-            qs = qs.filter(movement_type=movement_type)
-        return qs
+
+class ProductViewSet(TenantScopedViewSet):
+    serializer_class = ProductSerializer
+    permission_classes = [ProductPermission]
+
+    def get_queryset(self):
+        return self._scope_queryset(Product.objects.select_related("company", "category"))
+
+
+class MovementViewSet(
+    TenantScopedMixin,
+    mixins.CreateModelMixin,
+    mixins.ListModelMixin,
+    mixins.RetrieveModelMixin,
+    viewsets.GenericViewSet,
+):
+    serializer_class = MovementSerializer
+    permission_classes = [MovementPermission]
+    http_method_names = ["get", "post", "head", "options"]
+
+    def get_queryset(self):
+        return self._scope_queryset(Movement.objects.select_related("company", "product"))

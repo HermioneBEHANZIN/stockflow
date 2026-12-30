@@ -1,20 +1,33 @@
 import { useState, useEffect, useMemo, useCallback } from 'react';
 import { INITIAL_SETTINGS } from '../data/initialStockData';
+import { api, getActiveCompanyId } from '../services/api';
 
-const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000/api';
-const IMAGES_STORAGE_KEY = 'stockflow_custom_images_v1';
-
+const IMAGES_STORAGE_PREFIX = 'stockflow_custom_images_v1';
 const DEFAULT_PALETTE = ['#C84B31', '#2D6A4F', '#1D4ED8', '#B45309', '#6D28D9'];
+
+function getImagesStorageKey(companyId) {
+  return `${IMAGES_STORAGE_PREFIX}_company_${companyId ?? 'none'}`;
+}
+
+function loadImagesForCompany(companyId) {
+  try {
+    const saved = localStorage.getItem(getImagesStorageKey(companyId));
+    return saved ? JSON.parse(saved) : {};
+  } catch {
+    return {};
+  }
+}
 
 function normalizeCategory(raw, index = 0) {
   return {
     id: raw.id,
     name: raw.name,
     slug: raw.slug,
-    code: (raw.slug || raw.name || 'CAT')
-      .replace(/[^a-zA-Z0-9]/g, '')
-      .slice(0, 6)
-      .toUpperCase() || 'CAT',
+    code:
+      (raw.slug || raw.name || 'CAT')
+        .replace(/[^a-zA-Z0-9]/g, '')
+        .slice(0, 6)
+        .toUpperCase() || 'CAT',
     description: `Catégorie ${raw.name} synchronisée avec PostgreSQL.`,
     accentColor: DEFAULT_PALETTE[index % DEFAULT_PALETTE.length],
     productsCount: raw.products_count ?? 0,
@@ -36,75 +49,74 @@ function normalizeProduct(raw) {
   };
 }
 
-async function apiRequest(path, options = {}) {
-  const response = await fetch(`${API_BASE_URL}${path}`, {
-    headers: {
-      'Content-Type': 'application/json',
-      ...(options.headers || {}),
-    },
-    ...options,
-  });
+export function useStockData({ enabled = true, companyId = null } = {}) {
+  const effectiveCompanyId = companyId ?? getActiveCompanyId();
 
-  if (!response.ok) {
-    let errorPayload;
-    try {
-      errorPayload = await response.json();
-    } catch {
-      errorPayload = { detail: `Erreur HTTP ${response.status}` };
-    }
-    const err = new Error('Erreur API StockFlow');
-    err.status = response.status;
-    err.data = errorPayload;
-    throw err;
-  }
-
-  if (response.status === 204) return null;
-  return response.json();
-}
-
-export function useStockData() {
   const [categories, setCategories] = useState([]);
   const [products, setProducts] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
 
-  const [customImages, setCustomImages] = useState(() => {
-    try {
-      const saved = localStorage.getItem(IMAGES_STORAGE_KEY);
-      return saved ? JSON.parse(saved) : {};
-    } catch {
-      return {};
-    }
-  });
+  const [customImages, setCustomImages] = useState(() =>
+    loadImagesForCompany(effectiveCompanyId)
+  );
+
+  // Recharger les images locales propres à l'entreprise courante
+  useEffect(() => {
+    setCustomImages(loadImagesForCompany(effectiveCompanyId));
+  }, [effectiveCompanyId]);
 
   useEffect(() => {
+    if (!effectiveCompanyId) return;
     try {
-      localStorage.setItem(IMAGES_STORAGE_KEY, JSON.stringify(customImages));
+      localStorage.setItem(
+        getImagesStorageKey(effectiveCompanyId),
+        JSON.stringify(customImages)
+      );
     } catch {
       // Ignore les erreurs de quota localStorage
     }
-  }, [customImages]);
+  }, [customImages, effectiveCompanyId]);
 
   const fetchStockData = useCallback(async () => {
+    if (!enabled || !effectiveCompanyId) {
+      setCategories([]);
+      setProducts([]);
+      setError(null);
+      setLoading(false);
+      return;
+    }
+
     setLoading(true);
     setError(null);
     try {
       const [rawCategories, rawProducts] = await Promise.all([
-        apiRequest('/categories/'),
-        apiRequest('/products/'),
+        api.getCategories(),
+        api.getProducts(),
       ]);
 
-      const catList = Array.isArray(rawCategories) ? rawCategories : rawCategories.results || [];
-      const prdList = Array.isArray(rawProducts) ? rawProducts : rawProducts.results || [];
+      const catList = Array.isArray(rawCategories)
+        ? rawCategories
+        : rawCategories?.results || [];
+      const prdList = Array.isArray(rawProducts)
+        ? rawProducts
+        : rawProducts?.results || [];
 
       setCategories(catList.map((cat, idx) => normalizeCategory(cat, idx)));
       setProducts(prdList.map(normalizeProduct));
     } catch (err) {
-      setError(err.data || { detail: 'Impossible de joindre l’API Django.' });
+      setCategories([]);
+      setProducts([]);
+      setError(
+        err?.data || {
+          code: err?.code,
+          detail: err?.message || 'Impossible de joindre l’API Django.',
+        }
+      );
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [enabled, effectiveCompanyId]);
 
   useEffect(() => {
     fetchStockData();
@@ -122,10 +134,7 @@ export function useStockData() {
     const trimmedName = (name || '').trim();
     if (!trimmedName) return null;
 
-    const createdRaw = await apiRequest('/categories/', {
-      method: 'POST',
-      body: JSON.stringify({ name: trimmedName }),
-    });
+    const createdRaw = await api.createCategory({ name: trimmedName });
 
     const normalized = {
       ...normalizeCategory(createdRaw, categories.length),
@@ -147,15 +156,15 @@ export function useStockData() {
   };
 
   const deleteCategory = async (categoryId) => {
-    await apiRequest(`/categories/${categoryId}/`, { method: 'DELETE' });
-    setCategories((prev) => prev.filter((cat) => cat.id !== categoryId));
-    setProducts((prev) => prev.filter((prd) => prd.categoryId !== categoryId));
-    setCustomImages((prev) => {
-      const next = { ...prev };
-      delete next[categoryId];
-      return next;
-    });
-  };
+  await api.deleteCategory(categoryId);
+  setCategories((prev) => prev.filter((cat) => cat.id !== categoryId));
+  setProducts((prev) => prev.filter((prd) => prd.categoryId !== categoryId));
+  setCustomImages((prev) => {
+    const next = { ...prev };
+    delete next[categoryId];
+    return next;
+  });
+};
 
   const addProduct = async (category, { name, price, stock, sku, imagePreview }) => {
     if (!category) return null;
@@ -181,11 +190,7 @@ export function useStockData() {
       payload.sku = trimmedSku;
     }
 
-    const createdRaw = await apiRequest('/products/', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    });
-
+    const createdRaw = await api.createProduct(payload);
     const createdProduct = normalizeProduct(createdRaw);
 
     if (imagePreview) {
@@ -197,7 +202,7 @@ export function useStockData() {
   };
 
   const deleteProduct = async (productId) => {
-    await apiRequest(`/products/${productId}/`, { method: 'DELETE' });
+    await api.deleteProduct(productId);
     setProducts((prev) => prev.filter((prd) => prd.id !== productId));
     setCustomImages((prev) => {
       const next = { ...prev };
@@ -219,30 +224,17 @@ export function useStockData() {
     const movementType = delta > 0 ? 'IN' : 'OUT';
     const quantity = Math.abs(delta);
 
-    await apiRequest('/movements/', {
-      method: 'POST',
-      body: JSON.stringify({
-        product: productId,
-        movement_type: movementType,
-        quantity,
-        note:
-          movementType === 'IN'
-            ? 'Entrée de stock depuis StockFlow'
-            : 'Sortie de stock depuis StockFlow',
-      }),
+    await api.createMovement({
+      product: productId,
+      movement_type: movementType,
+      quantity,
+      note:
+        movementType === 'IN'
+          ? 'Entrée de stock depuis StockFlow'
+          : 'Sortie de stock depuis StockFlow',
     });
 
-    // Recharge les produits (et mouvements côté backend) pour garder la source de vérité PostgreSQL
-    const [rawCategories, rawProducts] = await Promise.all([
-      apiRequest('/categories/'),
-      apiRequest('/products/'),
-    ]);
-
-    const catList = Array.isArray(rawCategories) ? rawCategories : rawCategories.results || [];
-    const prdList = Array.isArray(rawProducts) ? rawProducts : rawProducts.results || [];
-
-    setCategories(catList.map((cat, idx) => normalizeCategory(cat, idx)));
-    setProducts(prdList.map(normalizeProduct));
+    await fetchStockData();
   };
 
   return {

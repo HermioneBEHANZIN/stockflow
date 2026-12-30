@@ -1,11 +1,24 @@
 import React, { useState } from 'react';
 
+const defaultFormatMontant = (montant) =>
+    `${Number(montant || 0).toLocaleString('fr-FR')} FCFA`;
+
+const defaultGetStatutProduit = (produit) => {
+    if ((Number(produit?.stock) || 0) === 0) {
+        return { label: 'Rupture', className: 'bg-[#1B1116] text-[#FBF8F4]' };
+    }
+    if ((Number(produit?.stock) || 0) <= (Number(produit?.minStock) || 0)) {
+        return { label: 'Stock faible', className: 'bg-[#C84B31]/15 text-[#C84B31]' };
+    }
+    return { label: 'En stock', className: 'bg-emerald-100 text-emerald-800' };
+};
+
 export const ProductsSection = ({
-    produits,
+    produits = [],
     categories = [],
     categoryLabels = {},
-    formatMontant,
-    getStatutProduit,
+    formatMontant = defaultFormatMontant,
+    getStatutProduit = defaultGetStatutProduit,
     onOpenNewProduct,
     onOpenMovement,
     onDeleteProduct,
@@ -34,8 +47,7 @@ export const ProductsSection = ({
             categorieFiltre === 'all' || String(p.categoryId) === categorieFiltre;
 
         const statutLabel = getStatutProduit(p).label;
-        const matchStatut =
-            statutFiltre === 'all' || statutLabel === statutFiltre;
+        const matchStatut = statutFiltre === 'all' || statutLabel === statutFiltre;
 
         return matchRecherche && matchCategorie && matchStatut;
     });
@@ -51,12 +63,15 @@ export const ProductsSection = ({
     );
 
     const handleDeleteClick = async (produit) => {
+        if (!onDeleteProduct) return;
         if (!window.confirm(`Supprimer définitivement « ${produit.name} » ?`)) {
             return;
         }
         setDeletingId(produit.id);
         try {
             await onDeleteProduct(produit.id);
+        } catch {
+            // L'erreur est déjà remontée et affichée par DashboardPage
         } finally {
             setDeletingId(null);
         }
@@ -157,7 +172,9 @@ export const ProductsSection = ({
                                             </td>
                                             <td className="py-3.5 px-5 font-semibold">{p.name}</td>
                                             <td className="py-3.5 px-5 text-[#1B1116]/80">
-                                                {categoryLabels[p.categoryId] || p.categoryName || p.categoryId}
+                                                {categoryLabels[p.categoryId] ||
+                                                    p.categoryName ||
+                                                    p.categoryId}
                                             </td>
                                             <td className="py-3.5 px-5 font-semibold">
                                                 {p.stock}{' '}

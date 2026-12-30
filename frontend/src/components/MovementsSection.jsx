@@ -1,8 +1,8 @@
 import React, { useState } from 'react';
 
 export const MovementsSection = ({
-    mouvements,
-    formatMontant,
+    mouvements = [],
+    formatMontant = (montant) => `${Number(montant || 0).toLocaleString('fr-FR')} FCFA`,
     onOpenMovement,
 }) => {
     const [typeFiltre, setTypeFiltre] = useState('all');
@@ -74,7 +74,7 @@ export const MovementsSection = ({
                         type="search"
                         value={recherche}
                         onChange={(e) => setRecherche(e.target.value)}
-                        placeholder="Rechercher par produit..."
+                        placeholder="Rechercher par produit ou note..."
                         className="w-full sm:w-64 border border-[#1B1116]/20 rounded-lg px-3.5 py-2 text-sm placeholder:text-[#1B1116]/45 focus:outline-none focus:border-[#C84B31]"
                     />
 
@@ -149,8 +149,13 @@ export const MovementsSection = ({
                                                     {mvt.type}
                                                 </span>
                                             </td>
-                                            <td className="py-3.5 px-5 font-semibold">
-                                                {mvt.produit}
+                                            <td className="py-3.5 px-5">
+                                                <p className="font-semibold">{mvt.produit}</p>
+                                                {mvt.note && (
+                                                    <p className="text-xs text-[#1B1116]/60 mt-0.5">
+                                                        {mvt.note}
+                                                    </p>
+                                                )}
                                             </td>
                                             <td
                                                 className={`py-3.5 px-5 font-bold ${

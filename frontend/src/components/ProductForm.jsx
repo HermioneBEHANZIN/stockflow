@@ -1,7 +1,12 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
+
+const MAX_IMAGE_BYTES = 1024 * 1024; // 1 Mo max pour éviter de saturer le localStorage
 
 function extractErrorMessage(err) {
   const data = err?.data;
+  if (err?.status === 409 && data?.code === 'tenant_conflict') {
+    return "Conflit d'entreprise : sélectionnez une société active avant d'ajouter un article.";
+  }
   if (!data) return err?.message || "Impossible d'ajouter l'article sur le serveur.";
   if (typeof data === 'string') return data;
   if (data.detail) return data.detail;
@@ -14,6 +19,15 @@ function extractErrorMessage(err) {
     }
   }
   return "Impossible d'ajouter l'article sur le serveur.";
+}
+
+function readFileAsDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+    reader.onerror = () => reject(new Error('Lecture de l’image impossible.'));
+    reader.readAsDataURL(file);
+  });
 }
 
 export function ProductForm({
@@ -31,25 +45,28 @@ export function ProductForm({
   const [erreur, setErreur] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  useEffect(() => {
-    return () => {
-      if (imagePreview) {
-        URL.revokeObjectURL(imagePreview);
-      }
-    };
-  }, [imagePreview]);
-
-  const handleImageChange = (e) => {
+  const handleImageChange = async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
-    if (imagePreview) {
-      URL.revokeObjectURL(imagePreview);
+    if (!file.type.startsWith('image/')) {
+      setErreur('Veuillez sélectionner un fichier image valide.');
+      return;
     }
 
-    setImageFile(file);
-    setImagePreview(URL.createObjectURL(file));
-    setErreur('');
+    if (file.size > MAX_IMAGE_BYTES) {
+      setErreur('L’image dépasse 1 Mo : choisissez un fichier plus léger.');
+      return;
+    }
+
+    try {
+      const dataUrl = await readFileAsDataUrl(file);
+      setImageFile(file);
+      setImagePreview(dataUrl);
+      setErreur('');
+    } catch (err) {
+      setErreur(err?.message || 'Impossible de charger l’aperçu de l’image.');
+    }
   };
 
   const handleSubmit = async (e) => {

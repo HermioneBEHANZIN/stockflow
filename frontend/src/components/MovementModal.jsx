@@ -2,7 +2,10 @@ import React, { useState, useEffect } from 'react';
 
 function extractErrorMessage(err) {
     const data = err?.data;
-    if (!data) return "Impossible d'enregistrer le mouvement sur le serveur.";
+    if (err?.status === 409 && data?.code === 'tenant_conflict') {
+        return "Conflit d'entreprise : sélectionnez une société active avant d'enregistrer.";
+    }
+    if (!data) return err?.message || "Impossible d'enregistrer le mouvement sur le serveur.";
     if (typeof data === 'string') return data;
     if (data.detail) return data.detail;
     if (data.non_field_errors) {
@@ -22,18 +25,18 @@ export const MovementModal = ({ isOpen, onClose, produits, onSaveMovement }) => 
     const [type, setType] = useState('Entrée');
     const [productId, setProductId] = useState('');
     const [quantite, setQuantite] = useState('');
+    const [note, setNote] = useState('');
     const [erreur, setErreur] = useState('');
     const [isSubmitting, setIsSubmitting] = useState(false);
 
-    // Sélectionne le premier produit par défaut à l'ouverture
     useEffect(() => {
-        if (isOpen && produits.length > 0) {
-            setProductId(String(produits[0].id));
-            setType('Entrée');
-            setQuantite('');
-            setErreur('');
-            setIsSubmitting(false);
-        }
+        if (!isOpen) return;
+        setType('Entrée');
+        setProductId(produits.length > 0 ? String(produits[0].id) : '');
+        setQuantite('');
+        setNote('');
+        setErreur('');
+        setIsSubmitting(false);
     }, [isOpen, produits]);
 
     if (!isOpen) return null;
@@ -46,7 +49,7 @@ export const MovementModal = ({ isOpen, onClose, produits, onSaveMovement }) => 
         setErreur('');
 
         if (!produitSelectionne) {
-            setErreur('Veuillez sélectionner un produit.');
+            setErreur('Aucun produit disponible dans cette entreprise.');
             return;
         }
 
@@ -68,6 +71,7 @@ export const MovementModal = ({ isOpen, onClose, produits, onSaveMovement }) => 
                 type,
                 productId: produitSelectionne.id,
                 quantite: qteNum,
+                note: note.trim() || undefined,
             });
             onClose();
         } catch (err) {
@@ -80,8 +84,6 @@ export const MovementModal = ({ isOpen, onClose, produits, onSaveMovement }) => 
     return (
         <div className="fixed inset-0 z-50 bg-[#1B1116]/60 flex items-center justify-center p-4">
             <div className="w-full max-w-md bg-white text-[#1B1116] rounded-2xl border border-[#1B1116]/15 shadow-xl overflow-hidden">
-
-                {/* En-tête de la modale */}
                 <div className="px-6 py-4 bg-[#1B1116] text-[#FBF8F4] flex items-center justify-between">
                     <h2 className="text-base font-bold tracking-wide">Enregistrer un mouvement</h2>
                     <button
@@ -95,10 +97,7 @@ export const MovementModal = ({ isOpen, onClose, produits, onSaveMovement }) => 
                     </button>
                 </div>
 
-                {/* Formulaire */}
                 <form onSubmit={handleSubmit} className="p-6 flex flex-col gap-4">
-
-                    {/* Type : Entrée / Sortie */}
                     <div>
                         <label className="block text-sm font-bold mb-1.5">Type de mouvement</label>
                         <div className="grid grid-cols-2 gap-2">
@@ -135,7 +134,6 @@ export const MovementModal = ({ isOpen, onClose, produits, onSaveMovement }) => 
                         </div>
                     </div>
 
-                    {/* Produit */}
                     <div>
                         <label htmlFor="mvt-produit" className="block text-sm font-bold mb-1.5">
                             Produit concerné
@@ -143,22 +141,25 @@ export const MovementModal = ({ isOpen, onClose, produits, onSaveMovement }) => 
                         <select
                             id="mvt-produit"
                             value={productId}
-                            disabled={isSubmitting}
+                            disabled={isSubmitting || produits.length === 0}
                             onChange={(e) => {
                                 setProductId(e.target.value);
                                 setErreur('');
                             }}
-                            className="w-full bg-white border border-[#1B1116]/25 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-[#C84B31]"
+                            className="w-full bg-white border border-[#1B1116]/25 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-[#C84B31] disabled:opacity-60"
                         >
-                            {produits.map((p) => (
-                                <option key={p.id} value={p.id}>
-                                    {p.name} (Stock : {p.stock})
-                                </option>
-                            ))}
+                            {produits.length === 0 ? (
+                                <option value="">Aucun produit disponible</option>
+                            ) : (
+                                produits.map((p) => (
+                                    <option key={p.id} value={p.id}>
+                                        {p.name} (Stock : {p.stock})
+                                    </option>
+                                ))
+                            )}
                         </select>
                     </div>
 
-                    {/* Quantité */}
                     <div>
                         <label htmlFor="mvt-quantite" className="block text-sm font-bold mb-1.5">
                             Quantité
@@ -169,13 +170,13 @@ export const MovementModal = ({ isOpen, onClose, produits, onSaveMovement }) => 
                             min="1"
                             step="1"
                             value={quantite}
-                            disabled={isSubmitting}
+                            disabled={isSubmitting || produits.length === 0}
                             onChange={(e) => {
                                 setQuantite(e.target.value);
                                 setErreur('');
                             }}
                             placeholder="Ex: 5"
-                            className="w-full border border-[#1B1116]/25 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-[#C84B31]"
+                            className="w-full border border-[#1B1116]/25 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-[#C84B31] disabled:opacity-60"
                         />
                         {produitSelectionne && qteNum > 0 && (
                             <p className="text-xs text-[#1B1116]/65 mt-1.5">
@@ -187,14 +188,27 @@ export const MovementModal = ({ isOpen, onClose, produits, onSaveMovement }) => 
                         )}
                     </div>
 
-                    {/* Message d'erreur */}
+                    <div>
+                        <label htmlFor="mvt-note" className="block text-sm font-bold mb-1.5">
+                            Note (optionnel)
+                        </label>
+                        <input
+                            id="mvt-note"
+                            type="text"
+                            value={note}
+                            disabled={isSubmitting || produits.length === 0}
+                            onChange={(e) => setNote(e.target.value)}
+                            placeholder="Ex: Réapprovisionnement fournisseur"
+                            className="w-full border border-[#1B1116]/25 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-[#C84B31] disabled:opacity-60"
+                        />
+                    </div>
+
                     {erreur && (
                         <p className="text-xs font-semibold text-[#C84B31] bg-[#C84B31]/10 px-3 py-2 rounded-lg">
                             {erreur}
                         </p>
                     )}
 
-                    {/* Actions */}
                     <div className="mt-2 flex items-center justify-end gap-2.5">
                         <button
                             type="button"
@@ -206,7 +220,7 @@ export const MovementModal = ({ isOpen, onClose, produits, onSaveMovement }) => 
                         </button>
                         <button
                             type="submit"
-                            disabled={isSubmitting}
+                            disabled={isSubmitting || produits.length === 0}
                             className="px-4 py-2 rounded-lg bg-[#C84B31] text-[#FBF8F4] text-sm font-semibold hover:bg-[#b03e27] transition cursor-pointer disabled:opacity-50"
                         >
                             {isSubmitting ? 'Enregistrement...' : 'Valider le mouvement'}
